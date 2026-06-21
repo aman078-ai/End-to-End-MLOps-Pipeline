@@ -1,8 +1,10 @@
 import os
+import sys
 import time
 import json
 import joblib
 import logging
+import subprocess
 import numpy as np
 import pandas as pd
 from sklearn.metrics import accuracy_score, root_mean_squared_error
@@ -64,6 +66,41 @@ def generate_streaming_batch(batch_idx: int, batch_size: int = 50, drift_factor:
     df["is_anomaly"] = (score + noise > 0.8).astype(int)
     return df
 
+def generate_drifted_dataset(n_samples: int = 1000) -> pd.DataFrame:
+    """Generates a dataset representing the fully drifted distribution (drift_factor = 1.0)."""
+    np.random.seed(99)
+    
+    drift_factor = 1.0
+    mean_request = 100 + drift_factor * 30
+    mean_error = 0.02 + drift_factor * 0.08
+    mean_latency = 150 + drift_factor * 120
+    mean_cpu = 45 + drift_factor * 25
+    
+    request_rate = np.random.normal(mean_request, 10, n_samples)
+    error_rate = np.random.normal(mean_error, 0.005, n_samples)
+    error_rate = np.clip(error_rate, 0, 1)
+    latency = np.random.normal(mean_latency, 20, n_samples)
+    cpu_usage = np.random.normal(mean_cpu, 5, n_samples)
+    cpu_usage = np.clip(cpu_usage, 0, 100)
+    
+    df = pd.DataFrame({
+        "request_rate": request_rate,
+        "error_rate": error_rate,
+        "latency": latency,
+        "cpu_usage": cpu_usage
+    })
+    
+    z_request = (request_rate - mean_request) / 10
+    z_error = (error_rate - mean_error) / 0.005
+    z_latency = (latency - mean_latency) / 20
+    z_cpu = (cpu_usage - mean_cpu) / 5
+    
+    score = 0.1 * z_request + 0.4 * z_error + 0.3 * z_latency + 0.2 * z_cpu
+    noise = np.random.normal(0, 0.5, n_samples)
+    
+    df["is_anomaly"] = (score + noise > 0.8).astype(int)
+    return df
+
 def run_monitoring():
     logger.info("Starting production monitoring simulation...")
     
@@ -79,6 +116,8 @@ def run_monitoring():
     n_batches = 30
     batch_size = 50
     rolling_window_size = 200 # last 4 batches
+    accuracy_threshold = 0.85
+    retraining_triggered = False
     
     # Buffer to hold streaming data and predictions
     history_features = []
@@ -122,6 +161,32 @@ def run_monitoring():
             f"Batch Acc: {batch_acc:.4f} | Rolling Acc: {rolling_acc:.4f} | "
             f"Batch RMSE: {batch_rmse:.4f}"
         )
+        
+        # Check if accuracy drops below threshold and we haven't retrained yet
+        if rolling_acc < accuracy_threshold and not retraining_triggered:
+            logger.critical("[ALERT] Model performance drifted. Automated retrain triggered.")
+            retraining_triggered = True
+            
+            # Save new training dataset with drifted distribution
+            logger.info("Generating drifted dataset for retraining...")
+            df_drifted = generate_drifted_dataset(1000)
+            df_drifted.to_csv(DATA_FILE, index=False)
+            logger.info(f"Saved retraining dataset to {DATA_FILE}")
+            
+            # Run train.py programmatically using subprocess
+            logger.info("Executing train.py via subprocess...")
+            result = subprocess.run([sys.executable, "train.py"], capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                logger.info("Retraining script executed successfully.")
+                # Reload model
+                model = joblib.load(MODEL_FILE)
+                logger.info("Reloaded newly trained model.")
+                # Reset rolling history lists to evaluate the new model cleanly
+                history_labels = []
+                history_predictions = []
+            else:
+                logger.error(f"Retraining script failed. Error:\n{result.stderr}")
         
         # Sleep to simulate time progression
         time.sleep(0.1)
