@@ -8,6 +8,7 @@ import subprocess
 import numpy as np
 import pandas as pd
 from sklearn.metrics import accuracy_score, root_mean_squared_error
+from scipy.stats import ks_2samp
 
 # Configure monitoring logger to write to app.log and stdout
 log_formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
@@ -101,6 +102,24 @@ def generate_drifted_dataset(n_samples: int = 1000) -> pd.DataFrame:
     df["is_anomaly"] = (score + noise > 0.8).astype(int)
     return df
 
+def generate_reference_dataset(n_samples: int = 1000) -> pd.DataFrame:
+    """Generates a dataset representing the normal baseline distribution (drift_factor = 0.0)."""
+    np.random.seed(42)
+    request_rate = np.random.normal(100, 10, n_samples)
+    error_rate = np.random.normal(0.02, 0.005, n_samples)
+    error_rate = np.clip(error_rate, 0, 1)
+    latency = np.random.normal(150, 20, n_samples)
+    cpu_usage = np.random.normal(45, 5, n_samples)
+    cpu_usage = np.clip(cpu_usage, 0, 100)
+    
+    df = pd.DataFrame({
+        "request_rate": request_rate,
+        "error_rate": error_rate,
+        "latency": latency,
+        "cpu_usage": cpu_usage
+    })
+    return df
+
 def run_monitoring():
     logger.info("Starting production monitoring simulation...")
     
@@ -111,6 +130,10 @@ def run_monitoring():
         
     model = joblib.load(MODEL_FILE)
     logger.info("Model loaded successfully.")
+    
+    # Generate reference baseline dataset for feature drift detection
+    logger.info("Generating reference baseline dataset for drift detection...")
+    df_reference = generate_reference_dataset(1000)
     
     # Parameters for simulation
     n_batches = 30
@@ -137,6 +160,18 @@ def run_monitoring():
         df_batch = generate_streaming_batch(batch_idx, batch_size, drift_factor)
         X_batch = df_batch.drop(columns=["is_anomaly"])
         y_batch = df_batch["is_anomaly"]
+        
+        # Unsupervised feature drift detection using Kolmogorov-Smirnov test
+        drifted_features = []
+        for feature in X_batch.columns:
+            stat, p_value = ks_2samp(df_reference[feature], X_batch[feature])
+            if p_value < 0.05:
+                drifted_features.append(feature)
+        if drifted_features:
+            logger.warning(
+                f"Batch {batch_idx:02d} | [DRIFT WARNING] Feature drift detected in: {drifted_features} (KS-test p-value < 0.05)"
+            )
+
         
         # Predict
         y_pred = model.predict(X_batch)
