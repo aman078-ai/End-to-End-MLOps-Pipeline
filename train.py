@@ -1,5 +1,6 @@
 import os
 import json
+import argparse
 import joblib
 import numpy as np
 import pandas as pd
@@ -53,19 +54,27 @@ def generate_baseline_data(n_samples: int = 1000, seed: int = 42) -> pd.DataFram
     
     return df
 
-def train():
+def train(
+    data_file: str = DATA_FILE,
+    model_file: str = MODEL_FILE,
+    metrics_file: str = METRICS_FILE,
+    n_samples: int = 1000,
+    learning_rate: float = 0.1,
+    max_depth: int = 3,
+    n_estimators: int = 50
+):
     # 1. Load or Generate Dataset
-    if os.path.exists(DATA_FILE):
-        logger.info(f"Found production/retraining data: {DATA_FILE}. Loading...")
+    if os.path.exists(data_file):
+        logger.info(f"Found production/retraining data: {data_file}. Loading...")
         try:
-            df = pd.read_csv(DATA_FILE)
-            logger.info(f"Successfully loaded {len(df)} samples from {DATA_FILE}")
+            df = pd.read_csv(data_file)
+            logger.info(f"Successfully loaded {len(df)} samples from {data_file}")
         except Exception as e:
-            logger.error(f"Error loading {DATA_FILE}: {e}. Falling back to baseline data generation.")
-            df = generate_baseline_data()
+            logger.error(f"Error loading {data_file}: {e}. Falling back to baseline data generation.")
+            df = generate_baseline_data(n_samples=n_samples)
     else:
-        logger.info("No production data file found. Creating baseline dataset.")
-        df = generate_baseline_data()
+        logger.info(f"No production data file found at {data_file}. Creating baseline dataset.")
+        df = generate_baseline_data(n_samples=n_samples)
         
     # Verify we have the target column
     if "is_anomaly" not in df.columns:
@@ -83,11 +92,11 @@ def train():
     logger.info(f"Class distribution - Train: {np.bincount(y_train)}, Test: {np.bincount(y_test)}")
     
     # 3. Model Definition and Training
-    logger.info("Initializing XGBoost classifier...")
+    logger.info(f"Initializing XGBoost classifier (n_estimators={n_estimators}, max_depth={max_depth}, lr={learning_rate})...")
     model = XGBClassifier(
-        n_estimators=50,
-        max_depth=3,
-        learning_rate=0.1,
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
         random_state=42,
         eval_metric='logloss'
     )
@@ -112,7 +121,7 @@ def train():
         "f1_score": float(f1),
         "rmse": float(rmse),
         "dataset_size": int(len(df)),
-        "retrained": os.path.exists(DATA_FILE)
+        "retrained": os.path.exists(data_file)
     }
     
     logger.info(f"Evaluation Metrics:")
@@ -123,14 +132,34 @@ def train():
     logger.info(f"  RMSE:      {rmse:.4f}")
     
     # 5. Save Artifacts
-    logger.info(f"Saving model to {MODEL_FILE}...")
-    joblib.dump(model, MODEL_FILE)
+    logger.info(f"Saving model to {model_file}...")
+    joblib.dump(model, model_file)
     
-    logger.info(f"Saving baseline metrics to {METRICS_FILE}...")
-    with open(METRICS_FILE, "w") as f:
+    logger.info(f"Saving baseline metrics to {metrics_file}...")
+    with open(metrics_file, "w") as f:
         json.dump(metrics, f, indent=4)
         
     logger.info("Training script completed successfully!")
 
 if __name__ == "__main__":
-    train()
+    parser = argparse.ArgumentParser(description="Train or retrain anomaly detection model.")
+    parser.add_argument("--data-file", type=str, default=DATA_FILE, help="Path to input data CSV")
+    parser.add_argument("--model-file", type=str, default=MODEL_FILE, help="Path to output model pickle")
+    parser.add_argument("--metrics-file", type=str, default=METRICS_FILE, help="Path to output metrics JSON")
+    parser.add_argument("--samples", type=int, default=1000, help="Number of baseline samples to generate if data_file does not exist")
+    parser.add_argument("--learning-rate", type=float, default=0.1, help="Learning rate for XGBoost")
+    parser.add_argument("--max-depth", type=int, default=3, help="Max depth for XGBoost")
+    parser.add_argument("--n-estimators", type=int, default=50, help="Number of estimators for XGBoost")
+    
+    args = parser.parse_args()
+    
+    train(
+        data_file=args.data_file,
+        model_file=args.model_file,
+        metrics_file=args.metrics_file,
+        n_samples=args.samples,
+        learning_rate=args.learning_rate,
+        max_depth=args.max_depth,
+        n_estimators=args.n_estimators
+    )
+
